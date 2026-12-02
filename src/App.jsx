@@ -1207,7 +1207,6 @@ const { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContain
             const [loginEmail, setLoginEmail] = useState("");
             const [loginOtp, setLoginOtp] = useState("");
             const [otpSent, setOtpSent] = useState(false);
-            const [activeOtpCode, setActiveOtpCode] = useState("");
             const [loginLoading, setLoginLoading] = useState(false);
             const [loginError, setLoginError] = useState("");
             const [loginMessage, setLoginMessage] = useState("");
@@ -1972,12 +1971,21 @@ const { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContain
                         loadConfig('import_history', setImportHistory),
                         (async () => {
                             try {
-                                const { data, error } = await supabase
-                                    .from('production_summary')
-                                    .select('date,plant,location,odu_total,idu_total')
-                                    .gte('date', '2024-04-01')
-                                    .limit(10000);
-                                if (!error && data) setProductionSummary(data);
+                                let prodAll = [];
+                                let pFrom = 0;
+                                const P_SIZE = 1000;
+                                while (true) {
+                                    const { data, error } = await supabase
+                                        .from('production_summary')
+                                        .select('date,plant,location,odu_total,idu_total')
+                                        .gte('date', '2024-04-01')
+                                        .range(pFrom, pFrom + P_SIZE - 1);
+                                    if (error) break;
+                                    if (data && data.length > 0) prodAll = prodAll.concat(data);
+                                    if (!data || data.length < P_SIZE) break;
+                                    pFrom += P_SIZE;
+                                }
+                                if (prodAll.length > 0) setProductionSummary(prodAll);
                             } catch (err) {
                                 console.info("production_summary not loaded:", err.message);
                             }
@@ -3733,7 +3741,6 @@ const { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContain
 
                     // Generate a 6-digit OTP
                     const randomOtp = Math.floor(100000 + Math.random() * 900000).toString();
-                    setActiveOtpCode(randomOtp);
 
                     // Insert to otp_logs
                     const { error: otpErr } = await supabase
@@ -3747,11 +3754,13 @@ const { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContain
 
                     if (otpErr) throw otpErr;
 
-                    // Send verification code directly to user's registered corporate email
+                    // Send verification code directly to user's registered corporate email via SMTP API
                     let emailDispatched = false;
+                    let apiNotFound = false;
+                    let smtpErrorMsg = "";
                     try {
                         const controller = new AbortController();
-                        const timeoutId = setTimeout(() => controller.abort(), 6000);
+                        const timeoutId = setTimeout(() => controller.abort(), 15000);
                         const mailRes = await fetch("/api/send-otp", {
                             method: "POST",
                             headers: { "Content-Type": "application/json" },
@@ -3759,16 +3768,23 @@ const { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContain
                             signal: controller.signal
                         });
                         clearTimeout(timeoutId);
-                        const mailData = await mailRes.json().catch(() => ({}));
-                        if (mailRes.ok && mailData && mailData.success !== false) {
-                            emailDispatched = true;
+                        if (mailRes.status === 404) {
+                            apiNotFound = true;
+                        } else {
+                            const mailData = await mailRes.json().catch(() => ({}));
+                            if (mailRes.ok && mailData && mailData.success !== false) {
+                                emailDispatched = true;
+                            } else {
+                                smtpErrorMsg = mailData?.error || `Email service error (${mailRes.status})`;
+                            }
                         }
                     } catch (netErr) {
                         console.warn("Backend /api/send-otp attempt:", netErr.message);
+                        apiNotFound = true;
                     }
 
-                    // Direct client-side relay safety net (bypasses serverless cloud IP policies)
-                    if (!emailDispatched) {
+                    // Fallback relay only when backend API route is unavailable (e.g. static preview)
+                    if (!emailDispatched && apiNotFound) {
                         try {
                             await fetch("https://script.google.com/macros/s/AKfycbyO2guilzdohQC7V0IvAzsxUODjNKxQ3lpStHLZt5gr562Jqe27ZvXX4ybq6eXx49WP/exec", {
                                 method: "POST",
@@ -3789,9 +3805,13 @@ const { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContain
                         }
                     }
 
+                    if (!emailDispatched) {
+                        throw new Error(smtpErrorMsg || "Unable to send OTP email via SMTP. Please verify SMTP configuration.");
+                    }
+
                     setOtpSent(true);
                     setLoginOtp("");
-                    setLoginMessage(`Verification code sent to ${emailVal}. Please check your inbox or use the instant code below if email delivery is delayed.`);
+                    setLoginMessage(`Verification code sent to ${emailVal}. Please check your inbox or spam folder.`);
                 } catch (err) {
                     setLoginError(err.message || "Failed to request OTP.");
                 } finally {
@@ -3867,7 +3887,6 @@ const { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContain
                 localStorage.removeItem("ep_session");
                 setCurrentUser(null);
                 setOtpSent(false);
-                setActiveOtpCode("");
                 setLoginEmail("");
                 setLoginOtp("");
                 setLoginMessage("");
@@ -6571,7 +6590,13 @@ const { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContain
             }, [sheetProductionByDate, dailyProductionData, dailyTrendsData, filters.endDate, productionCostByDate]);
 
             const productionMonthlyChart = useMemo(() => {
-                return last5MonthsTrendsData.map((d) => {
+                const entryByPeriod = {};
+                allMonthlyTrendsData.forEach((m) => { entryByPeriod[m.period] = m; });
+
+                const buildForPeriods = (periods) => periods.map((p) => {
+                    const d = typeof p === "string"
+                        ? (entryByPeriod[p] || { period: p, production: 0, odu: 0, idu: 0, cost: 0 })
+                        : p;
                     let odu = 0;
                     let idu = 0;
                     let hit = false;
@@ -6586,9 +6611,49 @@ const { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContain
                         if (date.startsWith(d.period)) cost += productionCostByDate[date];
                     });
                     const finalCost = cost > 0 ? cost : (Number(d.cost) || 0);
-                    return { ...d, odu: hit ? odu : d.odu, idu: hit ? idu : d.idu, cost: finalCost };
+                    const [y, m] = String(d.period).split("-");
+                    const dt = new Date(Number(y), Number(m) - 1, 1);
+                    const monthShort = !Number.isNaN(dt.getTime()) ? dt.toLocaleDateString("en-GB", { month: "short" }).replace("Sept", "Sep") : d.period;
+                    const yrShort = !Number.isNaN(dt.getTime()) ? String(dt.getFullYear()).slice(-2) : "";
+                    const label = d.label || (Number.isNaN(dt.getTime()) ? d.period : `${monthShort} '${yrShort}`);
+                    return {
+                        ...d,
+                        label,
+                        production: Number(d.production) || 0,
+                        odu: hit ? odu : (Number(d.odu) || 0),
+                        idu: hit ? idu : (Number(d.idu) || 0),
+                        cost: finalCost,
+                    };
                 });
-            }, [last5MonthsTrendsData, sheetProductionByDate, productionCostByDate]);
+
+                const currentWindow = buildForPeriods(last5MonthsTrendsData);
+                const hasCurrentData = currentWindow.some((m) => m.production > 0 || m.odu > 0 || m.idu > 0);
+                if (hasCurrentData) return currentWindow;
+
+                // If recent utility months have no production entries yet, snap to latest 5 months with production data
+                const endYm = filters.endDate ? String(filters.endDate).slice(0, 7) : "";
+                const prodMonths = new Set();
+                Object.keys(sheetProductionByDate).forEach((date) => {
+                    const row = sheetProductionByDate[date];
+                    if (row && (row.odu > 0 || row.idu > 0)) prodMonths.add(date.slice(0, 7));
+                });
+                allMonthlyTrendsData.forEach((m) => {
+                    if (m.production > 0 || m.odu > 0 || m.idu > 0) prodMonths.add(m.period);
+                });
+                if (!prodMonths.size) return currentWindow;
+
+                const sortedAll = Array.from(prodMonths).sort();
+                const inScope = endYm ? sortedAll.filter((ym) => ym <= endYm) : sortedAll;
+                const latestYm = (inScope.length ? inScope : sortedAll)[(inScope.length ? inScope : sortedAll).length - 1];
+                const [ly, lm] = latestYm.split("-").map(Number);
+                const pad = (n) => String(n).padStart(2, "0");
+                const snappedPeriods = [];
+                for (let i = 4; i >= 0; i--) {
+                    const dt = new Date(ly, lm - 1 - i, 1);
+                    snappedPeriods.push(`${dt.getFullYear()}-${pad(dt.getMonth() + 1)}`);
+                }
+                return buildForPeriods(snappedPeriods);
+            }, [last5MonthsTrendsData, allMonthlyTrendsData, sheetProductionByDate, productionCostByDate, filters.endDate]);
 
             const productionYearlyChart = useMemo(() => {
                 return last4YearsTrendsData.map((d) => {
@@ -7495,29 +7560,6 @@ const { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContain
                             ) : (
                                 <form onSubmit={handleVerifyOTP} className="space-y-4">
 
-                                    {/* Instant code fallback box when corporate email delivery is delayed */}
-                                    {activeOtpCode && (
-                                        <div className="p-3 bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-2xl text-amber-900 dark:text-amber-200 text-xs shadow-xs">
-                                            <div className="flex items-center justify-between mb-1">
-                                                <span className="font-extrabold flex items-center gap-1.5 text-[11px] text-amber-800 dark:text-amber-300">
-                                                    <span className="material-symbols-outlined text-[15px] text-amber-600 animate-pulse">key</span>
-                                                    Email Delayed? Instant Code
-                                                </span>
-                                                <button
-                                                    type="button"
-                                                    onClick={() => setLoginOtp(activeOtpCode)}
-                                                    className="px-2 py-0.5 rounded-md bg-amber-200/60 hover:bg-amber-200 dark:bg-amber-800/60 dark:hover:bg-amber-800 text-[10px] font-black text-amber-900 dark:text-amber-100 border-none cursor-pointer transition"
-                                                >
-                                                    Auto-Fill
-                                                </button>
-                                            </div>
-                                            <p className="text-[10.5px] text-slate-600 dark:text-slate-300 leading-snug">
-                                                If Office 365 email delivery is delayed, use your verification code:
-                                                <span className="ml-1.5 font-mono font-black text-slate-900 dark:text-white bg-white dark:bg-slate-800 px-2 py-0.5 rounded border border-amber-300 dark:border-amber-700 tracking-widest text-xs select-all shadow-xs">{activeOtpCode}</span>
-                                            </p>
-                                        </div>
-                                    )}
-
                                     <div>
                                         <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">Verification Code (OTP)</label>
                                         <div className="relative">
@@ -7545,7 +7587,7 @@ const { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContain
                                     </button>
 
                                     <div className="flex items-center justify-between text-[11px] font-semibold text-slate-500 pt-2">
-                                        <button type="button" onClick={() => { setOtpSent(false); setActiveOtpCode(""); setLoginOtp(""); setLoginMessage(""); setLoginError(""); }} className="hover:text-[#0284c7] bg-transparent border-none cursor-pointer">
+                                        <button type="button" onClick={() => { setOtpSent(false); setLoginOtp(""); setLoginMessage(""); setLoginError(""); }} className="hover:text-[#0284c7] bg-transparent border-none cursor-pointer">
                                             Change Email
                                         </button>
                                         <button type="button" onClick={handleSendOTP} disabled={loginLoading} className="hover:text-[#0284c7] bg-transparent border-none cursor-pointer disabled:opacity-50">
@@ -8774,13 +8816,9 @@ const { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContain
                         <div className="h-full px-5 flex items-center justify-between gap-2.5">
                             {/* 1. Left Group: Logo & Title with Live Blinking Indicator */}
                             <div className="flex items-center gap-2.5 sm:gap-3 shrink-0">
-                                {/* Stylized PG Electroplast Circular Logo with Live Pulse Dot */}
-                                <div className="relative flex items-center select-none shrink-0 pr-1">
+                                {/* Stylized PG Electroplast Circular Logo */}
+                                <div className="flex items-center select-none shrink-0 pr-1">
                                     <img src={PG_LOGO_BASE_64} className="h-11 w-auto object-contain" alt="PG Electroplast Logo" />
-                                    <span className="absolute -top-0.5 -right-0.5 flex h-3 w-3" title="Live Telemetry System">
-                                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                                        <span className="relative inline-flex rounded-full h-3 w-3 bg-emerald-500 border-2 border-white dark:border-slate-800 shadow-xs"></span>
-                                    </span>
                                 </div>
                                 
                                 {/* UTILITY SENSE Title Block with Logo Image (enlarged in available space) */}

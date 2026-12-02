@@ -32,8 +32,11 @@ export default async function handler(req, res) {
     const ccList = cc ? (Array.isArray(cc) ? cc.join(', ') : cc) : undefined;
     const bccList = bcc ? (Array.isArray(bcc) ? bcc.join(', ') : bcc) : undefined;
 
-    const SMTP_USER = 'verify.software2040@pgel.in';
-    const SMTP_PASS = 'fmdrdczrxkpjrbsv';
+    const SMTP_HOST = (process.env.SMTP_HOST || 'smtp.office365.com').trim();
+    const SMTP_PORT = Number(process.env.SMTP_PORT) || 587;
+    const SMTP_SECURE = process.env.SMTP_SECURE === 'true' || SMTP_PORT === 465;
+    const SMTP_USER = (process.env.SMTP_USER || 'verify.software2040@pgel.in').trim();
+    const SMTP_PASS = (process.env.SMTP_PASS || 'rypvzstnlgnbwymr').trim();
 
     const mailOptions = {
       from: `"UtilitySense Reports" <${SMTP_USER}>`,
@@ -54,30 +57,32 @@ export default async function handler(req, res) {
     let info = null;
     try {
       const transporter = nodemailer.createTransport({
-        host: 'smtp.office365.com',
-        port: 587,
-        secure: false, // STARTTLS
+        host: SMTP_HOST,
+        port: SMTP_PORT,
+        secure: SMTP_SECURE,
+        requireTLS: !SMTP_SECURE,
+        auth: {
+          user: SMTP_USER,
+          pass: SMTP_PASS
+        },
+        tls: {
+          minVersion: 'TLSv1.2',
+          rejectUnauthorized: false
+        }
+      });
+      info = await transporter.sendMail(mailOptions);
+    } catch (primaryErr) {
+      console.warn('Primary TLSv1.2 SMTP attempt failed for reports, trying fallback TLS:', primaryErr.message);
+      const fallbackTransporter = nodemailer.createTransport({
+        host: SMTP_HOST,
+        port: SMTP_PORT,
+        secure: SMTP_SECURE,
         auth: {
           user: SMTP_USER,
           pass: SMTP_PASS
         },
         tls: {
           ciphers: 'SSLv3',
-          rejectUnauthorized: false
-        }
-      });
-      info = await transporter.sendMail(mailOptions);
-    } catch (primaryErr) {
-      console.warn('Primary SSLv3 SMTP attempt failed for reports, trying fallback TLS:', primaryErr.message);
-      const fallbackTransporter = nodemailer.createTransport({
-        host: 'smtp.office365.com',
-        port: 587,
-        secure: false,
-        auth: {
-          user: SMTP_USER,
-          pass: SMTP_PASS
-        },
-        tls: {
           rejectUnauthorized: false
         }
       });

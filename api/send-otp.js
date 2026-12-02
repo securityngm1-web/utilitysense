@@ -28,8 +28,11 @@ export default async function handler(req, res) {
       return res.status(400).json({ error: 'Email and OTP are required' });
     }
 
-    const SMTP_USER = 'verify.software2040@pgel.in';
-    const SMTP_PASS = 'fmdrdczrxkpjrbsv';
+    const SMTP_HOST = (process.env.SMTP_HOST || 'smtp.office365.com').trim();
+    const SMTP_PORT = Number(process.env.SMTP_PORT) || 587;
+    const SMTP_SECURE = process.env.SMTP_SECURE === 'true' || SMTP_PORT === 465;
+    const SMTP_USER = (process.env.SMTP_USER || 'verify.software2040@pgel.in').trim();
+    const SMTP_PASS = (process.env.SMTP_PASS || 'rypvzstnlgnbwymr').trim();
 
     const subject = `PGEL UtilitySense - Login Verification OTP: [${otp}]`;
     const plainText = `Hello,\n\nYour 6-digit secure portal verification code is: ${otp}\n\nThis verification code is valid for 5 minutes. If you did not request this code, please ignore this email or contact your IT Admin.\n\nPG Electroplast Ltd © 2026. All rights reserved.`;
@@ -65,21 +68,22 @@ export default async function handler(req, res) {
     let messageId = null;
     let lastError = null;
 
-    // Primary Attempt: Direct Office 365 SMTP (with strict 3.5s timeout for serverless environments)
+    // Primary Attempt: Direct SMTP (STARTTLS on 587 or SSL on 465)
     try {
       const transporter = nodemailer.createTransport({
-        host: 'smtp.office365.com',
-        port: 587,
-        secure: false, // STARTTLS
+        host: SMTP_HOST,
+        port: SMTP_PORT,
+        secure: SMTP_SECURE,
+        requireTLS: !SMTP_SECURE,
         auth: {
           user: SMTP_USER,
           pass: SMTP_PASS
         },
-        connectionTimeout: 3500,
-        greetingTimeout: 3500,
-        socketTimeout: 4000,
+        connectionTimeout: 6000,
+        greetingTimeout: 6000,
+        socketTimeout: 8000,
         tls: {
-          ciphers: 'SSLv3',
+          minVersion: 'TLSv1.2',
           rejectUnauthorized: false
         }
       });
@@ -87,18 +91,17 @@ export default async function handler(req, res) {
       emailSent = true;
       messageId = info?.messageId;
     } catch (primaryErr) {
-      console.warn('Primary Office 365 SMTP attempt failed or timed out:', primaryErr.message);
+      console.warn('Primary SMTP attempt failed:', primaryErr.message);
       lastError = primaryErr;
     }
 
     // Secondary Attempt / Corporate HTTP Webhook Relay:
-    // When Microsoft 365 blocks serverless/cloud hosting IPs (535 Authentication error)
-    // or when connection is dropped, immediately relay through Corporate Webhook
+    // Only if SMTP fails due to network/cloud IP policy (NOT invalid credentials) or as fallback
     if (!emailSent) {
       console.log('Engaging Corporate HTTP Relay for:', email);
       try {
         const relayController = new AbortController();
-        const relayTimeout = setTimeout(() => relayController.abort(), 4500);
+        const relayTimeout = setTimeout(() => relayController.abort(), 5000);
 
         const relayRes = await fetch(SENDER_RELAY_URL, {
           method: 'POST',
@@ -116,26 +119,29 @@ export default async function handler(req, res) {
         });
         clearTimeout(relayTimeout);
 
-        if (relayRes.status === 200 || relayRes.status === 302) {
+        const relayText = await relayRes.text().catch(() => '');
+        const relayFailed = /"success"\s*:\s*false|<title>Error<\/title>|did not return anything/i.test(relayText);
+        if ((relayRes.status === 200 || relayRes.status === 302) && !relayFailed) {
           emailSent = true;
           messageId = `relay-${Date.now()}`;
           console.log('Corporate HTTP Relay delivered OTP successfully!');
+        } else {
+          console.warn('Corporate HTTP Relay did not confirm delivery:', relayRes.status, relayText.slice(0, 120));
         }
       } catch (relayErr) {
         console.error('Corporate HTTP Relay failed:', relayErr.message);
-        lastError = relayErr;
+        if (!lastError) lastError = relayErr;
       }
     }
 
     if (emailSent) {
-      return res.status(200).json({ success: true, delivered: true, messageId: messageId, otp: otp });
+      return res.status(200).json({ success: true, delivered: true, messageId: messageId });
     } else {
-      console.warn('All email delivery channels failed (Office 365 SMTP disabled by tenant). Returning fallback.');
-      return res.status(200).json({
-        success: true,
-        delivered: false,
-        otp: otp,
-        warning: 'Office 365 SMTP authentication disabled on mailbox. Code served via fallback.'
+      const errMsg = lastError?.message || 'Failed to send verification email via SMTP';
+      console.error('OTP email delivery failed:', errMsg);
+      return res.status(500).json({
+        success: false,
+        error: errMsg
       });
     }
   } catch (error) {

@@ -136,12 +136,22 @@ export async function syncProductionFile(filePath, defaultPlant = 'NGM', default
 
 // Default run if called directly
 if (process.argv[1] && process.argv[1].endsWith('sync_production_excel.mjs')) {
+  const oneDriveRoot =
+    [process.env.OneDriveCommercial, process.env.OneDrive, 'D:/OneDrive - PG Electroplast Ltd', 'C:/Users/Himanshu/OneDrive - PG Electroplast Ltd']
+      .find((p) => p && fs.existsSync(p)) || 'C:/Users/Himanshu/OneDrive - PG Electroplast Ltd';
+
   const defaultFiles = [
-    { path: 'D:/OneDrive - PG Electroplast Ltd/Desktop/NGM_MIS 2025.xlsx', plant: 'NGM' },
-    { path: 'D:/OneDrive - PG Electroplast Ltd/Desktop/Backup PGTL Daily Basis data.xlsx', plant: 'PGTL' },
+    { path: path.join(oneDriveRoot, 'Desktop', 'NGM_MIS 2025.xlsx'), plant: 'NGM' },
+    { path: path.join(oneDriveRoot, "Dhruv Tak's files - Assembly", 'NGM_MIS 2026.xlsx'), plant: 'NGM' },
+    { path: path.join(oneDriveRoot, 'Desktop', 'Backup PGTL Daily Basis data.xlsx'), plant: 'PGTL' },
+    { path: path.join(oneDriveRoot, "Dhruv Tak's files - Assembly", 'PGTL_MIS 2025.xlsx'), plant: 'PGTL' },
   ];
 
   for (const item of defaultFiles) {
-    await syncProductionFile(item.path, item.plant, 'PUNE');
+    if (fs.existsSync(item.path)) {
+      await syncProductionFile(item.path, item.plant, 'PUNE');
+    } else {
+      console.warn(`Skipping missing file: ${item.path}`);
+    }
   }
 }
