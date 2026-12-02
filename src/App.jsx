@@ -620,6 +620,16 @@ const { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContain
                 };
             }, [phase]);
 
+            const handleSkipIntro = useCallback((e) => {
+                if (e) e.stopPropagation();
+                startedRef.current = true;
+                const v = videoRef.current;
+                if (v) {
+                    try { v.pause(); } catch (_) {}
+                }
+                onDoneRef.current();
+            }, []);
+
             // Start click = user gesture → play WITH sound in same handler
             const handleStartApp = async () => {
                 if (startedRef.current) return;
@@ -666,6 +676,18 @@ const { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContain
                         controls={false}
                     />
 
+                    {phase === "play" && (
+                        <button
+                            type="button"
+                            onClick={handleSkipIntro}
+                            className="fixed bottom-6 right-6 sm:bottom-8 sm:right-8 z-30 flex items-center gap-1.5 px-4 py-2 rounded-full bg-slate-900/75 hover:bg-slate-900 text-white backdrop-blur-md border border-white/20 shadow-lg text-xs font-bold tracking-wide cursor-pointer transition-all"
+                            title="Skip Intro Video"
+                        >
+                            <span>Skip Video</span>
+                            <span className="material-symbols-outlined text-[16px]">skip_next</span>
+                        </button>
+                    )}
+
                     {phase === "gate" && (
                         <div
                             role="button"
@@ -675,6 +697,9 @@ const { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContain
                                 if (e.key === "Enter" || e.key === " ") {
                                     e.preventDefault();
                                     handleStartApp();
+                                } else if (e.key === "Escape") {
+                                    e.preventDefault();
+                                    handleSkipIntro(e);
                                 }
                             }}
                             className="fixed inset-0 z-10 w-screen h-screen m-0 p-0 flex items-center justify-center bg-white cursor-pointer select-none overflow-hidden outline-none"
@@ -687,9 +712,20 @@ const { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContain
                                 className="w-full h-full object-cover object-center block m-0 p-0 border-none outline-none select-none"
                                 style={{ width: "100vw", height: "100vh", objectFit: "cover", objectPosition: "center", margin: 0, padding: 0, display: "block" }}
                             />
-                            <div className="absolute bottom-8 sm:bottom-10 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-5 py-2 rounded-full bg-white/70 backdrop-blur-md text-slate-600 border border-slate-200/80 shadow-md shadow-slate-900/5 transition-all duration-500 pointer-events-none opacity-65 animate-pulse">
-                                <span className="material-symbols-outlined text-[18px] text-[#0284c7] opacity-80">play_circle</span>
-                                <span className="text-slate-600 font-medium text-xs sm:text-sm tracking-wide">Click anywhere to start</span>
+                            <div className="absolute bottom-8 sm:bottom-10 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5">
+                                <div className="flex items-center gap-2 px-5 py-2 rounded-full bg-white/80 backdrop-blur-md text-slate-700 border border-slate-200/80 shadow-md shadow-slate-900/5 pointer-events-none animate-pulse">
+                                    <span className="material-symbols-outlined text-[18px] text-[#0284c7]">play_circle</span>
+                                    <span className="text-slate-700 font-semibold text-xs sm:text-sm tracking-wide whitespace-nowrap">Click anywhere to start</span>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={handleSkipIntro}
+                                    className="flex items-center gap-1 px-4 py-2 rounded-full bg-slate-900/80 hover:bg-slate-900 text-white backdrop-blur-md border border-slate-700/60 shadow-md text-xs sm:text-sm font-bold tracking-wide cursor-pointer transition-all whitespace-nowrap"
+                                    title="Skip intro video and go directly to UtilitySense"
+                                >
+                                    <span>Skip</span>
+                                    <span className="material-symbols-outlined text-[17px]">skip_next</span>
+                                </button>
                             </div>
                         </div>
                     )}
